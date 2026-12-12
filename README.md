@@ -8,7 +8,7 @@ Data lives in a D1 (SQLite) database. No build step, no framework, no runtime de
 
 ## Features
 
-- **Workout logging** - exercises, sets, weight, reps, RPE, warm-ups, spotter support (low or high) and notes, with last session's numbers shown as you log and a rest timer.
+- **Workout logging** - exercises, sets, weight, reps, RPE, set type (working set, warm-up or support) and notes, with last session's numbers shown as you log and a rest timer.
 - **Personal records** - flagged the moment you beat a previous best; estimated 1RM, heaviest weight, most reps and best set volume per exercise.
 - **Exercise library** - 39 common exercises preloaded; add your own. Each has a progress chart and full history.
 - **Insights** - training calendar, workouts/sets/volume per month, weekday and split breakdown, muscle-group balance, rep ranges, progress per exercise, records over time and body-weight trend.
@@ -83,7 +83,7 @@ All routes require `Authorization: Bearer <access key>` and speak JSON.
 ## How things are counted
 
 - Weights are plain numbers in your chosen unit; switching between kg and lb changes the label only.
-- Estimated 1RM uses the Epley formula. Warm-up sets are excluded from records and volume.
+- Estimated 1RM uses the Epley formula. Warm-up sets are excluded from records and volume. Support sets count towards volume but never set a personal record. Older rows may be marked low or high support; they follow the same rule, and a legacy row can still be both a warm-up and supported.
 - A set whose note starts with `plates` is treated as a machine plate count rather than a weight:
   it is displayed as "N plates" and left out of volume totals.
 - A set with 0 reps means "reps not recorded" and is shown as the weight alone.

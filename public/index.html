@@ -55,7 +55,6 @@ label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 .addset{display:grid;grid-template-columns:1fr 1fr 46px 52px;gap:8px;margin-top:10px}
 .addset input{text-align:center;padding:10px 4px}
 .addset .btn{padding:10px 0}
-.toggle.on{background:var(--card2);border-color:var(--accent);color:var(--accent)}
 .empty{text-align:center;color:var(--muted);padding:36px 12px}
 #tabs{position:fixed;left:0;right:0;bottom:0;background:var(--tabs-bg);backdrop-filter:blur(12px);border-top:1px solid var(--line);display:flex;justify-content:center;padding-bottom:env(safe-area-inset-bottom);z-index:5}
 #tabs button{flex:1;max-width:128px;background:none;border:0;padding:9px 0 8px;color:var(--muted);font-size:11px;font-weight:600;cursor:pointer}
@@ -156,11 +155,10 @@ body.locked{overflow:hidden}
 .stepper button{background:none;border:0;font-size:24px;font-weight:500;min-height:52px;color:var(--text);padding:0}
 .stepper button:active{background:var(--line)}
 .stepper input{border:0;border-radius:0;background:none;text-align:center;font-size:20px;font-weight:650;padding:0;min-height:52px;font-variant-numeric:tabular-nums}
-.logrow{display:grid;grid-template-columns:auto auto 1fr;gap:8px;margin-top:10px}
-.logrow .btn{min-height:54px;font-size:17px}
-.logrow .toggle{padding-left:12px;padding-right:12px;font-size:15px}
-.logrow .sup{line-height:1.1}
-.logrow .sup small{display:block;font-size:11px;font-weight:600}
+.logrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:10px;align-items:stretch}
+.logrow select{min-height:54px;font-size:16px}
+.logrow .btn{min-height:54px;font-size:17px;padding-left:16px;padding-right:16px}
+@media (max-width:359px){.logrow{grid-template-columns:1fr}}
 .bwrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:8px}
 #sync{position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top));z-index:30;background:var(--gold);color:#2b1f00;font-size:12px;font-weight:700;padding:6px 12px;border-radius:99px;white-space:nowrap}
 .pick.ex{display:block;padding:12px 4px}
@@ -241,7 +239,7 @@ matchMedia('(prefers-color-scheme: light)').addEventListener('change', syncTheme
 const GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Cardio', 'Other'];
 const EQUIP = ['Barbell', 'Dumbbell', 'Machine', 'Cable', 'Bodyweight', 'Kettlebell', 'Other'];
 
-const S = { token: store.get('gt_token', ''), tab: 'home', view: null, unit: store.get('gt_unit', 'kg'), exercises: [], warm: {}, sup: {}, plates: {}, fold: {}, used: new Set(), restAt: store.get('gt_rest', 0), deferred: false };
+const S = { token: store.get('gt_token', ''), tab: 'home', view: null, unit: store.get('gt_unit', 'kg'), exercises: [], kind: {}, plates: {}, fold: {}, used: new Set(), restAt: store.get('gt_rest', 0), deferred: false };
 
 // ---------- network, cache and offline queue ----------
 async function api(path, method = 'GET', body) {
@@ -441,7 +439,7 @@ function remapExercise(temp, real) {
   try {
     for (const k of Object.keys(localStorage)) if (k.startsWith('gt_pending_')) store.set(k, store.get(k, []).map((x) => (x === temp ? real : x)));
   } catch {}
-  for (const m of [S.warm, S.sup, S.plates]) if (temp in m) { m[real] = m[temp]; delete m[temp]; }
+  for (const m of [S.kind, S.plates]) if (temp in m) { m[real] = m[temp]; delete m[temp]; }
   store.set('gt_localex', localEx().filter((e) => e.id !== temp));
   touchAll();
   refresh('/exercises').then((d) => { S.exercises = d; softRender(); }).catch(() => {});
@@ -547,12 +545,21 @@ if (window.visualViewport) {
 const unitOf = (s) => (/^plates\b/.test(s.notes || '') ? 'plates' : S.unit);
 const noteOf = (s) => (s.notes || '').replace(/^plates(\s*·\s*)?/, '');
 const setText = (s) => (s.weight > 0 ? `${fmt(s.weight)} ${unitOf(s)}${s.reps ? ` × ${s.reps}` : ''}` : `${s.reps} reps`);
-const shortSet = (s) => (s.weight > 0 ? `${fmt(s.weight)}${unitOf(s) === 'plates' ? ' pl' : ''}${s.reps ? `×${s.reps}` : ''}` : `${s.reps}`) + (s.support ? ` (${s.support} sup)` : '');
-// Help from a spotter or partner: none → low → high.
-const SUP_NEXT = { '': 'low', low: 'high', high: '' };
-const supLabel = (v) => (v ? `${v[0].toUpperCase()}${v.slice(1)} support` : 'No support');
-const supBadge = (s) => (s.support ? ` <span class="badge sp">${s.support} support</span>` : '');
-const supBtn = (v) => `Support<small>${v || 'off'}</small>`;
+// Working set is the default. Warm-up and support are the other two; low/high are older support levels and still display as such.
+const SET_TYPES = [['working', 'Working set'], ['warmup', 'Warm-up'], ['support', 'Support']];
+const typeOptions = (sel) => SET_TYPES.map(([v, l]) => `<option value="${v}"${v === sel ? ' selected' : ''}>${l}</option>`).join('');
+const kindOf = (s) => (s.is_warmup ? 'warmup' : s.support ? 'support' : 'working');
+const supportWord = (v) => (v === 'low' || v === 'high' ? `${v} support` : v ? 'support' : '');
+const supportSuffix = (s) => (s.support === 'low' || s.support === 'high' ? ` (${s.support} sup)` : s.support ? ' (sup)' : '');
+const shortSet = (s) => (s.weight > 0 ? `${fmt(s.weight)}${unitOf(s) === 'plates' ? ' pl' : ''}${s.reps ? `×${s.reps}` : ''}` : `${s.reps}`) + supportSuffix(s);
+const supBadge = (s) => (s.support ? ` <span class="badge sp">${supportWord(s.support)}</span>` : '');
+const setHeading = (s) => {
+  const parts = [];
+  if (s.is_warmup) parts.push('Warm-up');
+  if (s.support) parts.push(supportWord(s.support));
+  return parts.join(' · ') || 'Set';
+};
+const flagsForKind = (kind) => (kind === 'warmup' ? { warmup: true, support: null } : kind === 'support' ? { warmup: false, support: 'support' } : { warmup: false, support: null });
 const recText = (r) => `${fmt(r.weight)} ${r.unit || S.unit}${r.reps ? ` × ${r.reps}` : ''}`;
 // "3 days ago" style age of a YYYY-MM-DD date.
 function ago(d) {
@@ -1139,8 +1146,7 @@ async function vWorkout(id) {
             <input id="r-${x}" type="number" inputmode="numeric" placeholder="0" value="${lastSet && lastSet.reps ? lastSet.reps : ''}" aria-label="Reps" enterkeyhint="done">
             <button data-a="step" data-f="r" data-id="${x}" data-d="1" aria-label="More reps">+</button></div></div>
       </div>
-      <div class="logrow"><button class="btn toggle ${S.warm[x] ? 'on' : ''}" data-a="warm" data-id="${x}">Warm-up</button>
-        <button class="btn toggle sup ${S.sup[x] ? 'on' : ''}" data-a="sup" data-id="${x}" aria-label="Support: ${S.sup[x] || 'off'}. Tap to change">${supBtn(S.sup[x])}</button>
+      <div class="logrow"><select id="kind-${x}" aria-label="Set type">${typeOptions(S.kind[x] || 'working')}</select>
         <button class="btn primary" data-a="addSet" data-id="${x}">Log set</button></div></div></div>`;
   };
   return `<div class="whdr"><button class="btn ghost" data-a="back" aria-label="Back">←</button>
@@ -1353,12 +1359,6 @@ const A = {
     if (card) card.scrollIntoView({ block: 'center', behavior: 'smooth' });
   },
   dropPending(el) { store.set('gt_pending_' + S.view.id, pendingOf(S.view.id).filter((x) => x !== +el.dataset.id)); render({ soft: true }); },
-  warm(el) { const id = el.dataset.id; S.warm[id] = !S.warm[id]; el.classList.toggle('on', S.warm[id]); },
-  sup(el) {
-    const id = el.dataset.id, v = SUP_NEXT[S.sup[id] || ''];
-    S.sup[id] = v; el.classList.toggle('on', !!v); el.innerHTML = supBtn(v);
-    el.setAttribute('aria-label', `Support: ${v || 'off'}. Tap to change`);
-  },
   toggleUnit(el) {
     const id = +el.dataset.id;
     const c = workoutCards(S.wk).find((x) => x.exercise_id === id);
@@ -1381,12 +1381,14 @@ const A = {
     const weight = +$('#w-' + id).value || 0, reps = Math.round(+$('#r-' + id).value || 0);
     if (reps <= 0) { toast('Enter reps'); return; }
     const c = workoutCards(S.wk).find((x) => x.exercise_id === id);
+    const sel = document.getElementById('kind-' + id);
+    const kind = sel ? sel.value : (S.kind[id] || 'working');
     setCurrent(id);
     const t = nowIso();
     queue({ kind: 'sets', wid, exName: (exById(id) || {}).name,
-      body: { exercise_id: id, exercise_added_at: store.get(addedKey(wid), {})[id] || t, sets: [{ weight, reps, warmup: !!S.warm[id], support: S.sup[id] || null, notes: usesPlates(S.wk, c) ? 'plates' : '', logged_at: t }] } });
-    if (S.warm[id]) { S.warm[id] = false; const b = $(`[data-a="warm"][data-id="${id}"]`); if (b) b.classList.remove('on'); }
-    if (S.sup[id]) { const b = $(`[data-a="sup"][data-id="${id}"]`); S.sup[id] = ''; if (b) { b.classList.remove('on'); b.innerHTML = supBtn(''); } }
+      body: { exercise_id: id, exercise_added_at: store.get(addedKey(wid), {})[id] || t, sets: [{ weight, reps, ...flagsForKind(kind), notes: usesPlates(S.wk, c) ? 'plates' : '', logged_at: t }] } });
+    S.kind[id] = 'working';
+    if (sel) sel.value = 'working';
     S.restAt = Date.now(); store.set('gt_rest', S.restAt);
     if (navigator.vibrate) navigator.vibrate(12);
     paintWorkout();
@@ -1403,17 +1405,32 @@ const A = {
   editSet(el) {
     const s = workoutCards(S.wk).flatMap((c) => c.sets).find((x) => x.id === +el.dataset.id);
     if (!s) return;
+    const kind = kindOf(s);
     modal('Edit set', `<div class="grid2"><div><label for="es-w">Weight (${unitOf(s)})</label><input id="es-w" type="number" inputmode="decimal" step="any" value="${fmt(s.weight)}"></div>
       <div><label for="es-r">Reps</label><input id="es-r" type="number" inputmode="numeric" value="${s.reps}"></div></div>
-      <div class="grid2"><div><label for="es-rpe">RPE (optional)</label><input id="es-rpe" type="number" inputmode="decimal" step="0.5" min="1" max="10" value="${fmt(s.rpe)}"></div>
-      <div><label for="es-wu">Type</label><select id="es-wu"><option value="0">Working set</option><option value="1"${s.is_warmup ? ' selected' : ''}>Warm-up</option></select></div></div>
-      <label for="es-sp">Support</label><select id="es-sp">${['', 'low', 'high'].map((v) => `<option value="${v}"${(s.support || '') === v ? ' selected' : ''}>${supLabel(v)}</option>`).join('')}</select>
+      <label for="es-rpe">RPE (optional)</label><input id="es-rpe" type="number" inputmode="decimal" step="0.5" min="1" max="10" value="${fmt(s.rpe)}">
+      <label for="es-type">Type</label><select id="es-type" data-kind="${kind}" data-warmup="${s.is_warmup ? 1 : 0}" data-support="${esc(s.support || '')}">${typeOptions(kind)}</select>
       <label for="es-n">Note</label><input id="es-n" value="${esc(s.notes)}" enterkeyhint="done">
       <div class="grid2" style="margin-top:16px"><button class="btn danger" data-a="delSet" data-id="${s.id}">Delete set</button><button class="btn primary" data-a="saveSet" data-id="${s.id}">Save</button></div>`);
   },
   async saveSet(el) {
     const setId = +el.dataset.id;
-    const body = { weight: $('#es-w').value || 0, reps: $('#es-r').value || 0, rpe: $('#es-rpe').value || null, warmup: $('#es-wu').value === '1', support: $('#es-sp').value || null, notes: $('#es-n').value };
+    const sel = $('#es-type'), chosen = sel.value;
+    let warmup, support;
+    if (chosen === sel.dataset.kind) {
+      warmup = sel.dataset.warmup === '1';
+      support = sel.dataset.support || null;
+    } else if (chosen === 'warmup') {
+      warmup = true;
+      support = null;
+    } else if (chosen === 'support') {
+      warmup = false;
+      support = sel.dataset.support || 'support';
+    } else {
+      warmup = false;
+      support = null;
+    }
+    const body = { weight: $('#es-w').value || 0, reps: $('#es-r').value || 0, rpe: $('#es-rpe').value || null, warmup, support, notes: $('#es-n').value };
     outbox = outbox.filter((o) => !(o.kind === 'editSet' && o.setId === setId && o.id !== sendingId));
     queue({ kind: 'editSet', wid: S.wk.id, setId, body });
     await closeModal();
@@ -1504,11 +1521,13 @@ const A = {
   setMenu(el) {
     const id = +el.dataset.id, s = workoutCards(S.wk).flatMap((c) => c.sets).find((x) => x.id === id);
     if (!s) return;
-    menu(`${s.is_warmup ? 'Warm-up' : 'Set'} · ${setText(s)}`, [
+    const both = !!(s.is_warmup && s.support), kind = kindOf(s);
+    menu(`${setHeading(s)} · ${setText(s)}`, [
       ['Edit', 'editSet', { id }],
       ['Duplicate', 'dupSet', { id }],
-      [s.is_warmup ? 'Mark as working set' : 'Mark as warm-up', 'toggleWarmSet', { id }],
-      ...['low', 'high', ''].filter((v) => v !== (s.support || '')).map((v) => [v ? `Mark as ${v} support` : 'Remove support', 'setSupport', { id, v }]),
+      (both || kind !== 'working') && ['Mark as working set', 'markSetType', { id, type: 'working' }],
+      (both || kind !== 'warmup') && ['Mark as warm-up', 'markSetType', { id, type: 'warmup' }],
+      (both || kind !== 'support') && ['Mark as support', 'markSetType', { id, type: 'support' }],
       ['Delete set', 'delSet', { id }, { danger: true }],
     ]);
   },
@@ -1588,16 +1607,14 @@ const A = {
     const id = +el.dataset.id, c = workoutCards(S.wk).find((x) => x.sets.some((s) => s.id === id)), s = c.sets.find((x) => x.id === id);
     logSets(c.exercise_id, [{ weight: s.weight, reps: s.reps, warmup: !!s.is_warmup, support: s.support || null, notes: s.notes || '' }]);
   },
-  toggleWarmSet(el) {
+  markSetType(el) {
     const setId = +el.dataset.id, s = workoutCards(S.wk).flatMap((c) => c.sets).find((x) => x.id === setId);
+    if (!s) return;
+    const type = el.dataset.type;
+    const warmup = type === 'warmup';
+    const support = type === 'support' ? (s.support || 'support') : null;
     outbox = outbox.filter((o) => !(o.kind === 'editSet' && o.setId === setId && o.id !== sendingId));
-    queue({ kind: 'editSet', wid: S.wk.id, setId, body: { weight: s.weight, reps: s.reps, rpe: s.rpe || null, warmup: !s.is_warmup, support: s.support || null, notes: s.notes || '' } });
-    paintWorkout();
-  },
-  setSupport(el) {
-    const setId = +el.dataset.id, s = workoutCards(S.wk).flatMap((c) => c.sets).find((x) => x.id === setId);
-    outbox = outbox.filter((o) => !(o.kind === 'editSet' && o.setId === setId && o.id !== sendingId));
-    queue({ kind: 'editSet', wid: S.wk.id, setId, body: { weight: s.weight, reps: s.reps, rpe: s.rpe || null, warmup: !!s.is_warmup, support: el.dataset.v || null, notes: s.notes || '' } });
+    queue({ kind: 'editSet', wid: S.wk.id, setId, body: { weight: s.weight, reps: s.reps, rpe: s.rpe || null, warmup, support, notes: s.notes || '' } });
     paintWorkout();
   },
   async editExerciseId(el) {
@@ -1671,12 +1688,17 @@ document.addEventListener('click', async (ev) => {
     }
   } catch (e) { toast(e.message); }
 });
+function rememberKind(t) {
+  if (t.id && t.id.startsWith('kind-')) S.kind[t.id.slice(5)] = t.value;
+}
 document.addEventListener('input', (ev) => {
+  rememberKind(ev.target);
   if (ev.target.id === 'pq') fillPicker(ev.target.value);
   if (ev.target.id === 'exq') $('#exlist').innerHTML = exerciseList(ev.target.value);
 });
 document.addEventListener('change', async (ev) => {
   const t = ev.target;
+  rememberKind(t);
   try {
     const field = { wnotes: 'notes', wdate: 'date' }[t.id];
     if (field && (t.value || field === 'notes')) queue({ kind: 'patchWorkout', wid: S.view.id, body: { [field]: t.value } });

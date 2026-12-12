@@ -1,7 +1,7 @@
 // Offline app shell. The app opens straight from this cache (no network wait), and each launch quietly
 // fetches the latest version for next time. API and MCP requests are never touched here: the page keeps
 // its own data cache and offline queue.
-const CACHE = 'gym-shell-v2';
+const CACHE = 'gym-shell-v3';
 const SHELL = ['/', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {

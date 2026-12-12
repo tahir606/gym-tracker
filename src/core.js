@@ -25,12 +25,25 @@ function ts(v) {
   return isNaN(d) ? null : d.toISOString();
 }
 const nowIso = () => new Date().toISOString();
-// Spotter or partner help on a set: 'low', 'high' or null (none).
+// Spotter or partner help: 'low' or 'high' (older levels), 'support' (no level), or null.
+// Any non-null value counts toward volume and is excluded from personal records.
 function support(v) {
   if (v === undefined || v === null || v === '' || v === false || v === 'none') return null;
   const x = String(v).toLowerCase();
-  if (x === 'low' || x === 'high') return x;
-  throw new AppError('support must be "low", "high" or none');
+  if (x === 'low' || x === 'high' || x === 'support') return x;
+  throw new AppError('support must be "low", "high", "support" or none');
+}
+
+// Label used by the app and MCP. Warm-up and support are stored as separate columns, so a
+// legacy row can have both; warm-up wins here because it is excluded from volume as well as PRs.
+const setTypeOf = (s) => (s.is_warmup ? 'warmup' : s.support ? 'support' : 'working');
+
+// 'working' | 'warmup' | 'support', or null when the caller did not send a type.
+function readType(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const x = String(v).toLowerCase();
+  if (x === 'working' || x === 'warmup' || x === 'support') return x;
+  throw new AppError('type must be "working", "warmup" or "support"');
 }
 
 function cleanSet(s) {
@@ -38,7 +51,22 @@ function cleanSet(s) {
   const reps = Math.round(num(s.reps, 0));
   if (weight < 0 || reps < 0) throw new AppError('weight and reps must be zero or more');
   const rpe = num(s.rpe);
-  return { weight, reps, rpe, is_warmup: s.warmup || s.is_warmup ? 1 : 0, support: support(s.support), notes: str(s.notes), logged_at: ts(s.logged_at) };
+  const type = readType(s.type);
+  let is_warmup, sup;
+  if (type === 'working') {
+    is_warmup = 0;
+    sup = null;
+  } else if (type === 'warmup') {
+    is_warmup = 1;
+    sup = null;
+  } else if (type === 'support') {
+    is_warmup = 0;
+    sup = support(s.support) || 'support';
+  } else {
+    is_warmup = s.warmup || s.is_warmup ? 1 : 0;
+    sup = support(s.support);
+  }
+  return { weight, reps, rpe, is_warmup, support: sup, notes: str(s.notes), logged_at: ts(s.logged_at) };
 }
 
 // ---------- settings ----------
@@ -100,7 +128,7 @@ export async function listExercises(db, { search } = {}) {
     e.last = {
       workout_id: lastId,
       date: list.at(-1).date,
-      sets: lastSets.map((s) => ({ weight: s.weight, reps: s.reps, is_warmup: s.is_warmup, support: s.support, notes: s.notes })),
+      sets: lastSets.map((s) => ({ weight: s.weight, reps: s.reps, is_warmup: s.is_warmup, support: s.support, type: setTypeOf(s), notes: s.notes })),
     };
   }
   return results;
@@ -179,7 +207,7 @@ export async function getExercise(db, ref, { limit = 50 } = {}) {
       cur = { workout_id: s.workout_id, date: s.date, workout_name: s.workout_name, sets: [], best_e1rm: 0, top_weight: 0, volume: 0 };
       sessions.push(cur);
     }
-    cur.sets.push({ id: s.id, weight: s.weight, reps: s.reps, rpe: s.rpe, is_warmup: s.is_warmup, support: s.support, notes: s.notes });
+    cur.sets.push({ id: s.id, weight: s.weight, reps: s.reps, rpe: s.rpe, is_warmup: s.is_warmup, support: s.support, type: setTypeOf(s), notes: s.notes });
     if (!s.is_warmup) {
       cur.best_e1rm = Math.max(cur.best_e1rm, e1rm(s));
       cur.top_weight = Math.max(cur.top_weight, s.weight);
@@ -277,7 +305,7 @@ export async function getWorkout(db, id, extraExerciseIds = []) {
         const first = rows[0].workout_id;
         previous[e] = {
           date: rows[0].date,
-          sets: rows.filter((r) => r.workout_id === first).map((r) => ({ weight: r.weight, reps: r.reps, is_warmup: r.is_warmup, support: r.support, notes: r.notes })),
+          sets: rows.filter((r) => r.workout_id === first).map((r) => ({ weight: r.weight, reps: r.reps, is_warmup: r.is_warmup, support: r.support, type: setTypeOf(r), notes: r.notes })),
         };
       }
       best[e] = res[i * 2 + 1].results[0]?.best ?? null;
@@ -298,7 +326,7 @@ export async function getWorkout(db, id, extraExerciseIds = []) {
         best[s.exercise_id] = sc;
       }
     }
-    ex.sets.push({ id: s.id, weight: s.weight, reps: s.reps, rpe: s.rpe, is_warmup: s.is_warmup, support: s.support, notes: s.notes, logged_at: s.logged_at, e1rm: e1rm(s), is_pr });
+    ex.sets.push({ id: s.id, weight: s.weight, reps: s.reps, rpe: s.rpe, is_warmup: s.is_warmup, support: s.support, type: setTypeOf(s), notes: s.notes, logged_at: s.logged_at, e1rm: e1rm(s), is_pr });
   }
   return { ...w, set_count: sets.length, volume: round(volume), exercises, previous };
 }
@@ -371,14 +399,22 @@ export async function addSets(db, workoutId, data) {
 export async function updateSet(db, id, data) {
   const s = await db.prepare('SELECT * FROM sets WHERE id=?').bind(id).first();
   if (!s) throw new AppError('Set not found', 404);
-  const c = cleanSet({
+  const type = readType(data.type);
+  const patch = {
     weight: data.weight ?? s.weight,
     reps: data.reps ?? s.reps,
     rpe: data.rpe !== undefined ? data.rpe : s.rpe,
-    is_warmup: data.warmup ?? data.is_warmup ?? s.is_warmup,
-    support: data.support !== undefined ? data.support : s.support,
     notes: data.notes ?? s.notes,
-  });
+  };
+  if (type) {
+    patch.type = type;
+    // Keep an existing low/high level when the edit only says "support".
+    if (type === 'support') patch.support = data.support !== undefined ? data.support : s.support || 'support';
+  } else {
+    patch.warmup = data.warmup ?? data.is_warmup ?? s.is_warmup;
+    patch.support = data.support !== undefined ? data.support : s.support;
+  }
+  const c = cleanSet(patch);
   await db.prepare('UPDATE sets SET weight=?, reps=?, rpe=?, is_warmup=?, support=?, notes=? WHERE id=?').bind(c.weight, c.reps, c.rpe, c.is_warmup, c.support, c.notes, id).run();
   return getWorkout(db, s.workout_id);
 }
