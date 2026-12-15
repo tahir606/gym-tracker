@@ -7,8 +7,23 @@ const setSchema = {
     weight: { type: 'number', description: 'Weight lifted, in the user\'s unit (see get_stats.unit). Use 0 for bodyweight.' },
     reps: { type: 'integer' },
     rpe: { type: 'number', description: 'Optional rate of perceived exertion, 1-10' },
-    warmup: { type: 'boolean', description: 'Warm-up sets are excluded from PRs and volume' },
-    support: { type: 'string', enum: ['low', 'high', 'none'], description: 'Help from a spotter or partner. Supported sets count towards volume but never set a PR. Omit or "none" for an unassisted set.' },
+    type: {
+      type: 'string',
+      enum: ['working', 'warmup', 'support'],
+      description:
+        'Set type, the same choice as the app dropdown. "working" (the default) counts toward volume and can set a PR. "warmup" is excluded from PRs and volume. "support" counts toward volume but never sets a PR. When set, this replaces warmup and support. Omit it to use those fields instead.',
+    },
+    warmup: {
+      type: 'boolean',
+      description:
+        'Warm-up sets are excluded from PRs and volume. Ignored when type is set. A legacy set may have this together with support; the app dropdown does not combine them.',
+    },
+    support: {
+      type: 'string',
+      enum: ['low', 'high', 'support', 'none'],
+      description:
+        'Help from a spotter or partner. Supported sets count towards volume but never set a PR. "low" and "high" are existing levels and count the same as "support". Omit or "none" for an unassisted set. Ignored when type is "working" or "warmup". When type is "support" and this is omitted, a new set is stored as support and an update keeps an existing low or high level.',
+    },
     notes: { type: 'string' },
     logged_at: { type: 'string', description: 'Optional ISO-8601 time the set was done; defaults to now' },
   },
@@ -47,7 +62,8 @@ const tools = [
   },
   {
     name: 'get_workout',
-    description: 'Get one workout with every set, grouped by exercise, including PR flags and what was done the previous time.',
+    description:
+      'Get one workout with every set, grouped by exercise, including PR flags and what was done the previous time. Each set has type "working", "warmup" or "support" (warm-up wins if a legacy set has both flags) plus is_warmup and support ("low", "high", "support" or null).',
     inputSchema: obj({ workout_id: { type: 'integer' } }, ['workout_id']),
     run: (db, a) => core.getWorkout(db, a.workout_id),
   },
@@ -65,7 +81,7 @@ const tools = [
   },
   {
     name: 'update_set',
-    description: 'Edit a logged set (ids come from get_workout).',
+    description: 'Edit a logged set (ids come from get_workout). Pass type ("working", "warmup" or "support") to change the set type.',
     inputSchema: obj({ set_id: { type: 'integer' }, ...setSchema.properties }, ['set_id']),
     run: (db, a) => core.updateSet(db, a.set_id, a),
   },
@@ -146,7 +162,7 @@ async function handle(msg, db) {
         capabilities: { tools: {} },
         serverInfo: { name: 'gym-tracker', version: '1.0.0' },
         instructions:
-          'Personal gym log. Weights are plain numbers in the unit reported by get_stats. Use log_workout to record a session, get_exercise_history / get_personal_records to review progress.',
+          'Personal gym log. Weights are plain numbers in the unit reported by get_stats. Use log_workout to record a session, get_exercise_history / get_personal_records to review progress. A set\'s type is working (the default), warmup or support.',
       });
     case 'ping':
       return ok({});
