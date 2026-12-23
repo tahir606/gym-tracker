@@ -49,8 +49,10 @@ label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 .tile span{font-size:12px;color:var(--muted)}
 .badge{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:99px;background:var(--gold);color:#2b1f00;vertical-align:middle}
 .badge.w{background:var(--card2);color:var(--muted);border:1px solid var(--line)}
-.badge.ago{background:var(--card2);color:var(--text);border:1px solid var(--line);white-space:nowrap}
-.badge.sp{background:none;color:var(--accent);border:1px solid var(--accent);font-weight:600}
+.ago{color:var(--text);font-weight:600}
+.facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:4px 0 0;font-size:14px;line-height:1.4;font-variant-numeric:tabular-nums}
+.facts dt{color:var(--muted)}
+.facts dd{margin:0;color:var(--text)}
 .set{display:grid;grid-template-columns:28px 1fr auto;gap:8px;align-items:center;padding:8px 2px;border-top:1px solid var(--line);cursor:pointer;font-variant-numeric:tabular-nums}
 .set .n{color:var(--muted);font-size:13px}
 .addset{display:grid;grid-template-columns:1fr 1fr 46px 52px;gap:8px;margin-top:10px}
@@ -165,10 +167,6 @@ body.locked{overflow:hidden}
 .pick.ex{display:block;padding:12px 4px}
 .prow{display:flex;align-items:baseline;gap:10px}
 .pname{flex:1;min-width:0;font-weight:600}
-.pmeta{font-size:13px;color:var(--muted);margin-top:3px;line-height:1.45}
-.pmeta b{color:var(--text);font-weight:650}
-.pk{display:inline-block;min-width:34px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
-.pmeta .pk:empty{min-width:34px}
 .gchips{flex-wrap:nowrap;overflow-x:auto;margin:10px 0 0;scrollbar-width:none}
 .gchips::-webkit-scrollbar{display:none}
 .gchips .chip{flex:0 0 auto}
@@ -539,7 +537,7 @@ function workoutText(w) {
   const m = workoutMeta(w);
   const cards = workoutCards(w).filter((c) => c.sets.length);
   return `${m.name} · ${new Date(m.date + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} (${S.unit})\n` +
-    cards.map((c) => `${c.name}: ${c.sets.map((x) => (x.is_warmup ? 'w ' : '') + shortSet(x)).join(', ')}`).join('\n') +
+    cards.map((c) => `${c.name}: ${setList(c.sets, true).replace(/\u00a0/g, ' ')}`).join('\n') +
     (m.notes ? `\n\n${m.notes}` : '');
 }
 // Queue one or more sets for an exercise in the open workout.
@@ -578,9 +576,20 @@ const SET_TYPES = [['working', 'Working set'], ['warmup', 'Warm-up'], ['support'
 const typeOptions = (sel) => SET_TYPES.map(([v, l]) => `<option value="${v}"${v === sel ? ' selected' : ''}>${l}</option>`).join('');
 const kindOf = (s) => (s.is_warmup ? 'warmup' : s.support ? 'support' : 'working');
 const supportWord = (v) => (v === 'low' || v === 'high' ? `${v} support` : v ? 'support' : '');
-const supportSuffix = (s) => (s.support === 'low' || s.support === 'high' ? ` (${s.support} sup)` : s.support ? ' (sup)' : '');
-const shortSet = (s) => (s.weight > 0 ? `${fmt(s.weight)}${unitOf(s) === 'plates' ? ' pl' : ''}${s.reps ? `×${s.reps}` : ''}` : `${s.reps}`) + supportSuffix(s);
-const supBadge = (s) => (s.support ? ` <span class="badge sp">${supportWord(s.support)}</span>` : '');
+// Sets in short form with equal weights grouped, e.g. "60 kg × 8, 8 · 62.5 kg × 6". Warm-ups are left out
+// unless there is nothing else, or `all` is set.
+const setList = (sets, all) => {
+  const work = sets.filter((x) => !x.is_warmup), runs = [];
+  for (const x of all || !work.length ? sets : work) {
+    const kind = [x.is_warmup ? 'warm-up' : '', supportWord(x.support)].filter(Boolean).join(', ');
+    const key = [x.weight, unitOf(x), kind].join('|'), last = runs.at(-1);
+    if (last && last.key === key) last.reps.push(x.reps); else runs.push({ key, x, kind, reps: [x.reps] });
+  }
+  return runs.map(({ x, kind, reps }) => {
+    const n = reps.filter(Boolean).join(', ');
+    return (x.weight > 0 ? `${fmt(x.weight)} ${unitOf(x)}${n ? ` × ${n}` : ''}` : `${n || 0} reps`) + (kind ? ` (${kind})` : '');
+  }).map((t) => t.replace(/(?<!,) /g, '\u00a0')).join(' · '); // wrap between weights, never inside "60 kg × 8"
+};
 const setHeading = (s) => {
   const parts = [];
   if (s.is_warmup) parts.push('Warm-up');
@@ -595,13 +604,10 @@ function ago(d) {
   if (days <= 0) return 'today';
   return days === 1 ? 'yesterday' : `${days} days ago`;
 }
-// The same as a small tag next to a date. Nothing for today, where the date already reads "Today".
-const agoTag = (d) => (d && ago(d) !== 'today' ? `<span class="badge ago">${ago(d)}</span>` : '');
-// Working sets of a session in short form, e.g. "40×8, 45×6"; falls back to warm-ups if that's all there was.
-const lastLevel = (sets) => {
-  const work = sets.filter((x) => !x.is_warmup);
-  return (work.length ? work : sets).map(shortSet).join(', ') + (work.length ? '' : ' (warm-up)');
-};
+// When something happened: how long ago first, then the date. Used everywhere a past session is shown.
+const when = (d) => { const a = ago(d); return `<span class="ago">${a[0].toUpperCase() + a.slice(1)}</span>${a === 'today' ? '' : ` <span class="muted">· ${niceDate(d)}</span>`}`; };
+// An exercise's last session and record, one fact per line.
+const exFacts = (last, pr, none = 'Never logged') => `<dl class="facts">${last ? `<dt>Last</dt><dd>${when(last.date)}</dd><dt>Sets</dt><dd>${setList(last.sets)}</dd>` : `<dt>Last</dt><dd class="muted">${none}</dd>`}${pr ? `<dt>PR</dt><dd>${recText(pr)}</dd>` : ''}</dl>`;
 const opts = (list, sel) => list.map((o) => `<option${o === sel ? ' selected' : ''}>${esc(o)}</option>`).join('');
 
 // ---------- charts ----------
@@ -734,10 +740,11 @@ document.addEventListener('scroll', hideTip, { capture: true, passive: true });
 
 // ---------- views ----------
 const workoutCard = (w) => `<div class="card tap" data-a="openWorkout" data-id="${w.id}">
-  <div class="row"><div class="grow title trunc">${esc(w.name)}</div>${agoTag(w.date)}<div class="muted small">${niceDate(w.date)}</div>
+  <div class="row"><div class="grow title trunc">${esc(w.name)}</div>
     <button class="btn ghost more" data-a="workoutMenu" data-id="${w.id}" data-name="${esc(w.name)}" aria-label="More options for ${esc(w.name)}">⋯</button></div>
+  <div class="small" style="margin-bottom:6px">${when(w.date)}</div>
   <div class="muted small trunc">${esc(w.exercises || 'No sets yet')}</div>
-  <div class="muted small">${w.set_count} sets · ${big(w.volume)} ${S.unit} volume${w.unsynced ? ' · <b style="color:var(--gold)">not synced yet</b>' : ''}</div></div>`;
+  <div class="muted small">${w.set_count} set${w.set_count === 1 ? '' : 's'} · ${big(w.volume)} ${S.unit} volume${w.unsynced ? ' · <b style="color:var(--gold)">not synced yet</b>' : ''}</div></div>`;
 // Workouts started offline that the server has not seen yet, summarised like the server's list.
 function unsyncedWorkouts() {
   return store.get('gt_localw', []).filter((id) => rid(id) === id).map((id) => cacheRead('/workouts/' + id)).filter(Boolean).map(({ data: w }) => {
@@ -775,7 +782,7 @@ function namePicker(mode) {
       <button class="btn primary" data-a="useName" data-mode="${mode}">Use</button></div>
       <div class="muted small" style="margin-top:6px">New names are added to your list.</div></div>
     <div id="nlist">${names.map((n) => `<div class="pick nrow${n === current ? ' on' : ''}" data-a="useName" data-mode="${mode}" data-name="${esc(n)}">
-      <div class="grow trunc">${esc(n)}</div>${lastNamed(n) ? `<span class="badge ago">${ago(lastNamed(n))}</span>` : ''}<button class="btn ghost" data-a="dropName" data-name="${esc(n)}" data-mode="${mode}" aria-label="Remove ${esc(n)} from the list">✕</button></div>`).join('') ||
+      <div class="grow trunc">${esc(n)}</div>${lastNamed(n) ? `<span class="muted small">${ago(lastNamed(n))}</span>` : ''}<button class="btn ghost" data-a="dropName" data-name="${esc(n)}" data-mode="${mode}" aria-label="Remove ${esc(n)} from the list">✕</button></div>`).join('') ||
       '<div class="empty">No saved names yet. Type one above, e.g. “Push day”.</div>'}</div>
     ${mode === 'new' ? '<button class="btn block" style="margin-top:14px" data-a="useName" data-mode="new" data-skip="1">Skip for now</button>' : ''}`);
 }
@@ -1069,8 +1076,8 @@ function setsHtml(c) {
   let n = 0;
   return c.sets.map((s) => `<div class="set${s.saving ? ' saving' : ''}" data-a="${s.saving ? 'pendingSet' : 'setMenu'}" data-id="${s.id}">
     <div class="n">${s.is_warmup ? 'W' : ++n}</div>
-    <div>${setText(s)}${supBadge(s)}${s.rpe ? ` <span class="muted small">RPE ${fmt(s.rpe)}</span>` : ''}${noteOf(s) ? ` <span class="muted small">· ${esc(noteOf(s))}</span>` : ''}</div>
-    <div>${s.saving ? '<span class="muted small">saving…</span>' : s.is_pr ? '<span class="badge">PR</span>' : s.is_warmup ? '<span class="badge w">warm-up</span>' : ''}</div></div>`).join('');
+    <div>${setText(s)}${s.rpe ? ` <span class="muted small">RPE ${fmt(s.rpe)}</span>` : ''}${noteOf(s) ? ` <span class="muted small">· ${esc(noteOf(s))}</span>` : ''}</div>
+    <div>${s.saving ? '<span class="muted small">saving…</span>' : s.is_pr ? '<span class="badge">PR</span>' : `<span class="muted small">${[s.is_warmup ? 'warm-up' : '', supportWord(s.support)].filter(Boolean).join(', ')}</span>`}</div></div>`).join('');
 }
 function totalsText(cards) {
   const sets = cards.flatMap((c) => c.sets);
@@ -1115,10 +1122,9 @@ function isCollapsed(w, c) {
 }
 function summaryOf(c) {
   if (!c.sets.length) return 'No sets yet';
-  const work = c.sets.filter((s) => !s.is_warmup);
   const n = `${c.sets.length} set${c.sets.length === 1 ? '' : 's'}`;
   const pr = c.sets.some((s) => s.is_pr) ? ' · 🏆 PR' : '';
-  return `${n} · ${(work.length ? work : c.sets).map(shortSet).join(', ')}${pr}`;
+  return `${n} · ${setList(c.sets)}${pr}`;
 }
 function applyFolding(cards) {
   for (const c of cards) {
@@ -1164,7 +1170,7 @@ async function vWorkout(id) {
         <span class="chev" aria-hidden="true"></span>
         <button class="btn ghost more" data-a="exCardMenu" data-id="${x}" aria-label="Options for ${esc(c.name)}">⋯</button></div>
       <div class="exbody">
-      <div class="muted small" style="margin-bottom:6px">${prev ? `${agoTag(prev.date)} Last (${niceDate(prev.date)}): ${prev.sets.filter((s) => !s.is_warmup).map(shortSet).join(', ') || 'warm-ups only'}` : 'First time logging this'}${pr ? `<br>PR: ${recText(pr)} (${niceDate(pr.date)})` : ''}</div>
+      <div style="margin-bottom:10px">${exFacts(prev, pr, 'First time doing this')}</div>
       <div id="sets-${x}">${setsHtml(c)}</div>
       <div class="logger">
         <div><div class="cap"><span id="ucap-${x}">Weight (${pl ? 'plates' : S.unit})</span><button data-a="toggleUnit" data-id="${x}" id="ubtn-${x}">use ${pl ? S.unit : 'plates'}</button></div>
@@ -1217,8 +1223,8 @@ async function vExercise(id) {
     <div class="card">${lineChart(pts, metric[2], { label: metric[1] + ' per session' })}</div>
     <h2>History</h2>
     ${d.sessions.map((s) => `<div class="card tap" data-a="openWorkout" data-id="${s.workout_id}">
-      <div class="row"><div class="grow title trunc">${niceDate(s.date)}</div><div class="muted small trunc">${esc(s.workout_name)}</div></div>
-      <div class="small">${s.sets.map((x) => (x.is_warmup ? `<span class="muted">${shortSet(x)}</span>` : shortSet(x))).join(' · ')}</div></div>`).join('') || '<div class="muted small">Nothing yet.</div>'}`;
+      <div class="row"><div class="grow trunc small">${when(s.date)}</div><div class="muted small trunc">${esc(s.workout_name)}</div></div>
+      <div class="small">${setList(s.sets, true)}</div></div>`).join('') || '<div class="muted small">Nothing yet.</div>'}`;
 }
 
 // ---------- rendering and navigation ----------
@@ -1749,8 +1755,7 @@ function fillPicker(q) {
   const exact = [...localEx(), ...S.exercises].some((e) => e.name.toLowerCase() === t);
   const item = (e) => `<div class="pick ex" data-a="choose" data-id="${e.id}">
       <div class="prow"><div class="pname">${esc(e.name)}${inWorkout.has(e.id) ? ' <span class="badge w">added</span>' : ''}</div><div class="muted small">${esc(e.muscle_group)}</div></div>
-      ${e.last ? `<div class="pmeta"><span class="pk">Last</span> ${niceDate(e.last.date)} ${agoTag(e.last.date)}<br><span class="pk"></span> ${lastLevel(e.last.sets)}</div>` : '<div class="pmeta">Never logged</div>'}
-      ${e.pr ? `<div class="pmeta"><span class="pk">PR</span> <b>${recText(e.pr)}</b> · ${niceDate(e.pr.date)}</div>` : ''}</div>`;
+      ${exFacts(e.last, e.pr)}</div>`;
   const groups = pickedGroups(), same = groups.length ? doneInSameNamed() : null;
   const fits = (e) => groups.includes(e.muscle_group) || (e.muscle_group === 'Other' && same.has(e.name.toLowerCase()));
   const first = groups.length ? list.filter(fits) : [], rest = groups.length ? list.filter((e) => !fits(e)) : list;
