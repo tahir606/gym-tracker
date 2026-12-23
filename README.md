@@ -33,6 +33,10 @@ npx wrangler login
 access key (saved to `ACCESS_KEY.txt`, which is git-ignored). It prints your `*.workers.dev` URL.
 Open it, paste the access key once per device, and start logging. Re-run `./deploy.sh` after any change.
 
+If the static asset upload is blocked where you deploy from (for example behind a proxy that rewrites
+credentials), run `node scripts/deploy-embedded.mjs` instead. It packs `public/` into the Worker, needs an
+existing database, and never changes the access key.
+
 To rotate the key, delete `ACCESS_KEY.txt` and run `./deploy.sh` again.
 
 ## Connect an AI agent (MCP)
@@ -97,6 +101,7 @@ src/mcp.js      MCP server (JSON-RPC over HTTP)
 public/         Single-file web app, manifest, icon
 migrations/     D1 schema and starter exercises
 deploy.sh       One-command deploy
+scripts/        Alternative deploy with the web app packed into the Worker
 ```
 
 ## Security notes
