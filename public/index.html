@@ -184,6 +184,8 @@ body.locked{overflow:hidden}
 .mitem.danger{color:var(--danger)}
 .ex.collapsed{padding-top:12px;padding-bottom:12px}
 .ex.collapsed .exbody{display:none}
+.exname{display:block;width:fit-content;max-width:100%;background:none;border:0;color:inherit;padding:6px 0;margin:-6px 0;text-align:left;cursor:pointer}
+.exname:active{opacity:.55}
 .exhead{cursor:pointer;-webkit-user-select:none;user-select:none}
 .exsum{display:none;margin-top:2px}
 .ex.collapsed .exsum{display:block}
@@ -365,6 +367,7 @@ function opRequest(op) {
     case 'delWorkout': return ['/workouts/' + wid, 'DELETE'];
     case 'editSet': return ['/sets/' + op.setId, 'PATCH', op.body];
     case 'delSet': return ['/sets/' + op.setId, 'DELETE'];
+    case 'editEx': return ['/exercises/' + rid(op.exId), 'PATCH', op.body];
     case 'bw': return ['/bodyweight', 'POST', op.body];
     case 'delBw': return ['/bodyweight/' + op.bwId, 'DELETE'];
     case 'settings': return ['/settings', 'PUT', op.body];
@@ -385,6 +388,17 @@ function synced(op, res) {
   if (op.kind === 'delWorkout') { mem.delete('/workouts/' + rid(op.wid)); store.set('gc:/workouts/' + rid(op.wid), null); }
   if (op.kind === 'bw' || op.kind === 'delBw' || op.kind === 'delWorkout') { touchAll(); softRender(); }
   if (op.kind === 'settings') cacheWrite('/settings', res);
+  if (op.kind === 'editEx') { applyExercise(res); softRender(); }
+}
+// Show an edited exercise straight away on every screen that has it cached; the next refresh confirms it.
+function applyExercise(ex) {
+  const patch = (path, fn) => { const c = cacheRead(path); if (c && c.data) cacheWrite(path, fn(c.data)); };
+  const inList = (list) => list.map((e) => (e.id === ex.id ? { ...e, ...ex } : e));
+  S.exercises = inList(S.exercises);
+  patch('/exercises', inList);
+  patch('/exercises/' + ex.id, (d) => ({ ...d, exercise: { ...d.exercise, ...ex } }));
+  if (S.wk) patch('/workouts/' + S.wk.id, (w) => ({ ...w, exercises: w.exercises.map((e) => (e.exercise_id === ex.id ? { ...e, name: ex.name } : e)) }));
+  touchAll();
 }
 async function pump() {
   if (pumping || !S.token) return;
@@ -440,6 +454,9 @@ function remapExercise(temp, real) {
     for (const k of Object.keys(localStorage)) if (k.startsWith('gt_pending_')) store.set(k, store.get(k, []).map((x) => (x === temp ? real : x)));
   } catch {}
   for (const m of [S.kind, S.plates]) if (temp in m) { m[real] = m[temp]; delete m[temp]; }
+  // The server only got a name with the first set; send anything else that was edited before then.
+  const local = localEx().find((e) => e.id === temp);
+  if (local && local.edited) queue({ kind: 'editEx', exId: real, body: { name: local.name, muscle_group: local.muscle_group, equipment: local.equipment, notes: local.notes } });
   store.set('gt_localex', localEx().filter((e) => e.id !== temp));
   touchAll();
   refresh('/exercises').then((d) => { S.exercises = d; softRender(); }).catch(() => {});
@@ -1061,7 +1078,8 @@ function usesPlates(w, c) {
   return isPlatesSet(c.sets.at(-1) || (prev && prev.sets.at(-1)));
 }
 // Finished exercises fold into one line. The exercise being worked on (the last one a set was logged to,
-// or the one just added) stays open, as does any exercise without sets; a tap on a header opens or folds it.
+// or the one just added) stays open, as does any exercise without sets; a tap on a header opens or folds it
+// (a tap on the exercise's name edits the exercise instead).
 // A past workout opens fully folded.
 // The workout being done right now (Finish applies only to this one); anything else is a past workout.
 const inProgress = (w) => rid(store.get('gt_active')) === w.id;
@@ -1129,7 +1147,7 @@ async function vWorkout(id) {
     const lastSet = c.sets.at(-1) || (prev && (prev.sets.filter((s) => !s.is_warmup)[0] || prev.sets[0]));
     const pl = usesPlates(w, c), x = c.exercise_id, pr = (exById(x) || {}).pr;
     return `<div class="card ex${isCollapsed(w, c) ? ' collapsed' : ''}${c.sets.length ? '' : ' nosets'}" id="card-${x}">
-      <div class="row exhead" data-a="toggleCard" data-id="${x}"><div class="grow" style="min-width:0"><div class="title trunc">${esc(c.name)}</div>
+      <div class="row exhead" data-a="toggleCard" data-id="${x}"><div class="grow" style="min-width:0"><button class="exname title trunc" data-a="editExerciseId" data-id="${x}" aria-label="Edit ${esc(c.name)}">${esc(c.name)}</button>
           <div class="exsum muted small trunc" id="sum-${x}">${summaryOf(c)}</div></div>
         <span class="chev" aria-hidden="true"></span>
         <button class="btn ghost more" data-a="exCardMenu" data-id="${x}" aria-label="Options for ${esc(c.name)}">⋯</button></div>
@@ -1446,18 +1464,26 @@ const A = {
 
   editExercise(el) {
     const e = el.dataset.id ? S.ex : { name: '', muscle_group: 'Other', equipment: 'Other', notes: '' };
+    // Deleting wipes the exercise's whole history, so it is not offered in the middle of a workout.
+    const canDelete = e.id && !(S.view && S.view.type === 'workout');
     modal(`${e.id ? 'Edit' : 'New'} exercise`, `<label for="ee-n" style="margin-top:0">Name</label><input id="ee-n" value="${esc(e.name)}" enterkeyhint="done">
       <div class="grid2"><div><label for="ee-g">Muscle group</label><select id="ee-g">${opts(GROUPS, e.muscle_group)}</select></div>
       <div><label for="ee-q">Equipment</label><select id="ee-q">${opts(EQUIP, e.equipment)}</select></div></div>
-      <label for="ee-t">Notes (cues, setup)</label><textarea id="ee-t">${esc(e.notes)}</textarea>
-      <div class="grid2" style="margin-top:16px">${e.id ? `<button class="btn danger" data-a="delExercise" data-id="${e.id}">Delete</button>` : '<button class="btn" data-a="closeModal">Cancel</button>'}
+      <label for="ee-t">Notes (cues, setup)</label><textarea id="ee-t">${esc(e.notes || '')}</textarea>
+      <div class="grid2" style="margin-top:16px">${canDelete ? `<button class="btn danger" data-a="delExercise" data-id="${e.id}">Delete</button>` : '<button class="btn" data-a="closeModal">Cancel</button>'}
       <button class="btn primary" data-a="saveExercise" data-id="${e.id || ''}">Save</button></div>`);
   },
   async saveExercise(el) {
     const body = { name: $('#ee-n').value, muscle_group: $('#ee-g').value, equipment: $('#ee-q').value, notes: $('#ee-t').value };
-    const ex = await (el.dataset.id ? api('/exercises/' + el.dataset.id, 'PATCH', body) : api('/exercises', 'POST', body));
-    S.exercises = []; touchAll();
-    mem.delete('/exercises/' + ex.id);
+    const id = rid(+el.dataset.id);
+    if (id < 0) {
+      // Not on the server yet (no set synced): keep the edit on the phone and send it after the first set.
+      body.name = body.name.trim();
+      if (!body.name) throw new Error('Exercise name is required');
+      if ([...localEx(), ...S.exercises].some((e) => e.id !== id && e.name.toLowerCase() === body.name.toLowerCase())) throw new Error(`Exercise "${body.name}" already exists`);
+      store.set('gt_localex', localEx().map((e) => (e.id === id ? { ...e, ...body, edited: true } : e)));
+    } else if (id) applyExercise(await api('/exercises/' + id, 'PATCH', body));
+    else { await api('/exercises', 'POST', body); S.exercises = []; touchAll(); }
     await closeModal();
     render({ soft: true });
   },
@@ -1514,6 +1540,7 @@ const A = {
       prev && ['Copy all sets from last time', 'copyLast', { id }],
       [pl ? `Switch to ${S.unit}` : 'Switch to machine plates', 'toggleUnit', { id }],
       c.sets.length && [isCollapsed(S.wk, c) ? 'Expand' : 'Collapse', 'toggleCard', { id }],
+      ['Edit exercise', 'editExerciseId', { id }],
       id > 0 && ['History & progress', 'openExercise', { id }],
       ['Remove from workout', 'removeExercise', { id }, { danger: true }],
     ]);
@@ -1618,7 +1645,7 @@ const A = {
     paintWorkout();
   },
   async editExerciseId(el) {
-    const id = +el.dataset.id;
+    const id = rid(+el.dataset.id);
     S.ex = exById(id) || (await get('/exercises/' + id)).exercise;
     A.editExercise({ dataset: { id } });
   },
