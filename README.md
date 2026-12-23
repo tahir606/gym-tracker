@@ -9,6 +9,8 @@ Data lives in a D1 (SQLite) database. No build step, no framework, no runtime de
 ## Features
 
 - **Workout logging** - exercises, sets, weight, reps, RPE, set type (working set, warm-up or support) and notes, with last session's numbers shown as you log and a rest timer.
+- **Exercise suggestions** - the exercise picker puts the muscle groups that fit the workout's name first (Upper, Lower, Push, Pull, Chest & Triceps and so on). Tap the group chips to change them; your choice is remembered for that name on that device.
+- **Days since** - recent workouts, saved workout names and each exercise's last session show how many days ago they were.
 - **Personal records** - flagged the moment you beat a previous best; estimated 1RM, heaviest weight, most reps and best set volume per exercise.
 - **Exercise library** - 39 common exercises preloaded; add your own. Each has a progress chart and full history.
 - **Insights** - training calendar, workouts/sets/volume per month, weekday and split breakdown, muscle-group balance, rep ranges, progress per exercise, records over time and body-weight trend.

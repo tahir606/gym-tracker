@@ -49,6 +49,7 @@ label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 .tile span{font-size:12px;color:var(--muted)}
 .badge{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:99px;background:var(--gold);color:#2b1f00;vertical-align:middle}
 .badge.w{background:var(--card2);color:var(--muted);border:1px solid var(--line)}
+.badge.ago{background:var(--card2);color:var(--text);border:1px solid var(--line);white-space:nowrap}
 .badge.sp{background:none;color:var(--accent);border:1px solid var(--accent);font-weight:600}
 .set{display:grid;grid-template-columns:28px 1fr auto;gap:8px;align-items:center;padding:8px 2px;border-top:1px solid var(--line);cursor:pointer;font-variant-numeric:tabular-nums}
 .set .n{color:var(--muted);font-size:13px}
@@ -168,6 +169,10 @@ body.locked{overflow:hidden}
 .pmeta b{color:var(--text);font-weight:650}
 .pk{display:inline-block;min-width:34px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
 .pmeta .pk:empty{min-width:34px}
+.gchips{flex-wrap:nowrap;overflow-x:auto;margin:10px 0 0;scrollbar-width:none}
+.gchips::-webkit-scrollbar{display:none}
+.gchips .chip{flex:0 0 auto}
+.psec{font-size:13px;font-weight:700;color:var(--muted);padding:14px 4px 6px}
 .steps{margin:0;padding-left:22px;line-height:1.6}
 .steps li{margin:4px 0}
 .ibanner{margin-bottom:14px;gap:8px}
@@ -469,7 +474,13 @@ function syncBadge() {
 }
 window.addEventListener('online', () => { syncBadge(); pump(); });
 window.addEventListener('offline', syncBadge);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) pump(); });
+let shownDay = localDate();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  pump();
+  // Left open overnight: repaint so dates and "days ago" are right.
+  if (shownDay !== localDate()) { shownDay = localDate(); softRender(); }
+});
 
 // Store a workout returned by the server, keeping "last time" info we already had.
 function mergeWorkout(w) {
@@ -578,15 +589,14 @@ const setHeading = (s) => {
 };
 const flagsForKind = (kind) => (kind === 'warmup' ? { warmup: true, support: null } : kind === 'support' ? { warmup: false, support: 'support' } : { warmup: false, support: null });
 const recText = (r) => `${fmt(r.weight)} ${r.unit || S.unit}${r.reps ? ` × ${r.reps}` : ''}`;
-// "3 days ago" style age of a YYYY-MM-DD date.
+// Age of a YYYY-MM-DD date, always counted in days: "today", "yesterday", "14 days ago".
 function ago(d) {
   const days = Math.round((new Date(localDate() + 'T00:00') - new Date(d + 'T00:00')) / 864e5);
   if (days <= 0) return 'today';
-  if (days === 1) return 'yesterday';
-  if (days < 14) return `${days} days ago`;
-  if (days < 60) return `${Math.round(days / 7)} weeks ago`;
-  return `${Math.round(days / 30)} months ago`;
+  return days === 1 ? 'yesterday' : `${days} days ago`;
 }
+// The same as a small tag next to a date. Nothing for today, where the date already reads "Today".
+const agoTag = (d) => (d && ago(d) !== 'today' ? `<span class="badge ago">${ago(d)}</span>` : '');
 // Working sets of a session in short form, e.g. "40×8, 45×6"; falls back to warm-ups if that's all there was.
 const lastLevel = (sets) => {
   const work = sets.filter((x) => !x.is_warmup);
@@ -724,7 +734,7 @@ document.addEventListener('scroll', hideTip, { capture: true, passive: true });
 
 // ---------- views ----------
 const workoutCard = (w) => `<div class="card tap" data-a="openWorkout" data-id="${w.id}">
-  <div class="row"><div class="grow title trunc">${esc(w.name)}</div><div class="muted small">${niceDate(w.date)}</div>
+  <div class="row"><div class="grow title trunc">${esc(w.name)}</div>${agoTag(w.date)}<div class="muted small">${niceDate(w.date)}</div>
     <button class="btn ghost more" data-a="workoutMenu" data-id="${w.id}" data-name="${esc(w.name)}" aria-label="More options for ${esc(w.name)}">⋯</button></div>
   <div class="muted small trunc">${esc(w.exercises || 'No sets yet')}</div>
   <div class="muted small">${w.set_count} sets · ${big(w.volume)} ${S.unit} volume${w.unsynced ? ' · <b style="color:var(--gold)">not synced yet</b>' : ''}</div></div>`;
@@ -754,6 +764,8 @@ function saveNames(names) {
   outbox = outbox.filter((o) => !(o.kind === 'settings' && o.id !== sendingId));
   queue({ kind: 'settings', body: { workout_names: names } });
 }
+// Date of the last workout with this name, if any.
+const lastNamed = (name) => (cacheRead('/workouts?limit=300') || { data: [] }).data.filter((w) => w.name.toLowerCase() === name.toLowerCase()).map((w) => w.date).sort().at(-1);
 // Picker shown when starting a workout (mode "new") or renaming one (mode "rename").
 function namePicker(mode) {
   const names = workoutNames();
@@ -763,7 +775,7 @@ function namePicker(mode) {
       <button class="btn primary" data-a="useName" data-mode="${mode}">Use</button></div>
       <div class="muted small" style="margin-top:6px">New names are added to your list.</div></div>
     <div id="nlist">${names.map((n) => `<div class="pick nrow${n === current ? ' on' : ''}" data-a="useName" data-mode="${mode}" data-name="${esc(n)}">
-      <div class="grow trunc">${esc(n)}</div><button class="btn ghost" data-a="dropName" data-name="${esc(n)}" data-mode="${mode}" aria-label="Remove ${esc(n)} from the list">✕</button></div>`).join('') ||
+      <div class="grow trunc">${esc(n)}</div>${lastNamed(n) ? `<span class="badge ago">${ago(lastNamed(n))}</span>` : ''}<button class="btn ghost" data-a="dropName" data-name="${esc(n)}" data-mode="${mode}" aria-label="Remove ${esc(n)} from the list">✕</button></div>`).join('') ||
       '<div class="empty">No saved names yet. Type one above, e.g. “Push day”.</div>'}</div>
     ${mode === 'new' ? '<button class="btn block" style="margin-top:14px" data-a="useName" data-mode="new" data-skip="1">Skip for now</button>' : ''}`);
 }
@@ -1152,7 +1164,7 @@ async function vWorkout(id) {
         <span class="chev" aria-hidden="true"></span>
         <button class="btn ghost more" data-a="exCardMenu" data-id="${x}" aria-label="Options for ${esc(c.name)}">⋯</button></div>
       <div class="exbody">
-      <div class="muted small" style="margin-bottom:6px">${prev ? `Last (${niceDate(prev.date)}): ${prev.sets.filter((s) => !s.is_warmup).map(shortSet).join(', ') || 'warm-ups only'}` : 'First time logging this'}${pr ? `<br>PR: ${recText(pr)} (${niceDate(pr.date)})` : ''}</div>
+      <div class="muted small" style="margin-bottom:6px">${prev ? `${agoTag(prev.date)} Last (${niceDate(prev.date)}): ${prev.sets.filter((s) => !s.is_warmup).map(shortSet).join(', ') || 'warm-ups only'}` : 'First time logging this'}${pr ? `<br>PR: ${recText(pr)} (${niceDate(pr.date)})` : ''}</div>
       <div id="sets-${x}">${setsHtml(c)}</div>
       <div class="logger">
         <div><div class="cap"><span id="ucap-${x}">Weight (${pl ? 'plates' : S.unit})</span><button data-a="toggleUnit" data-id="${x}" id="ubtn-${x}">use ${pl ? S.unit : 'plates'}</button></div>
@@ -1358,9 +1370,19 @@ const A = {
     S.exercises = await get('/exercises').catch(() => S.exercises);
     // Refresh in the background so "last" and PR reflect sets logged just now.
     refresh('/exercises').then((d) => { S.exercises = d; if (modalOpen() && $('#plist')) fillPicker($('#pq').value); }).catch(() => {});
-    modal('Add exercise', `<div class="stick"><input id="pq" type="search" placeholder="Search or type a new name" autocomplete="off" enterkeyhint="search"></div><div id="plist"></div>`);
+    modal('Add exercise', `<div class="stick"><input id="pq" type="search" placeholder="Search or type a new name" autocomplete="off" enterkeyhint="search"><div id="pgroups" class="chips gchips"></div></div><div id="plist"></div>`);
+    fillGroups();
     fillPicker('');
     if (matchMedia('(pointer:fine)').matches) $('#pq').focus();
+  },
+  // Turn a muscle group on or off for this kind of workout; "All" clears the choice.
+  pickGroup(el) {
+    const g = el.dataset.g, cur = pickedGroups();
+    const next = !g ? [] : cur.includes(g) ? cur.filter((x) => x !== g) : [...cur, g];
+    store.set('gt_groups', { ...store.get('gt_groups', {}), [groupsKey()]: next });
+    fillGroups();
+    fillPicker($('#pq').value);
+    $('#sheet').scrollTop = 0;
   },
   async choose(el) {
     let id = +el.dataset.id;
@@ -1689,17 +1711,52 @@ const A = {
   },
 };
 
+// ---------- exercise suggestions ----------
+// Muscle groups a workout's name points to. Changing the chips in the picker overrides this for that name.
+const NAME_GROUPS = [
+  [/\bupper/i, ['Chest', 'Back', 'Shoulders']], [/\blower/i, ['Legs', 'Arms', 'Core']],
+  [/\bpush/i, ['Chest', 'Shoulders', 'Arms']], [/\bpull/i, ['Back', 'Arms']],
+  [/\b(chest|pecs?)\b/i, ['Chest']], [/\b(back|lats?)\b/i, ['Back']], [/\b(shoulders?|delts?)\b/i, ['Shoulders']],
+  [/\b(arms?|biceps?|triceps?)\b/i, ['Arms']], [/\b(legs?|quads?|hamstrings?|glutes?|calf|calves)\b/i, ['Legs']],
+  [/\b(core|abs?)\b/i, ['Core']], [/\b(cardio|hiit)\b/i, ['Cardio']],
+];
+const wkName = () => workoutMeta(S.wk).name;
+// Automatic names like "Evening workout" say nothing about the session, so a choice made there stays with that workout.
+const groupsKey = () => (AUTO_NAME.test(wkName()) ? 'date:' + S.wk.date + ' ' : '') + wkName().trim().toLowerCase();
+function pickedGroups() {
+  const saved = store.get('gt_groups', {})[groupsKey()];
+  return saved || [...new Set(NAME_GROUPS.filter(([re]) => re.test(wkName())).flatMap(([, g]) => g))];
+}
+function fillGroups() {
+  const on = pickedGroups(), used = new Set(S.exercises.map((e) => e.muscle_group));
+  const all = [...on, ...GROUPS.filter((g) => used.has(g) && !on.includes(g))];
+  $('#pgroups').innerHTML = `<button class="chip${on.length ? '' : ' on'}" data-a="pickGroup" data-g="" aria-pressed="${!on.length}">All</button>` +
+    all.map((g) => `<button class="chip${on.includes(g) ? ' on' : ''}" data-a="pickGroup" data-g="${esc(g)}" aria-pressed="${on.includes(g)}">${esc(g)}</button>`).join('');
+}
+// Exercises without a real muscle group count as a match when past workouts of the same name included them.
+function doneInSameNamed() {
+  const name = wkName().toLowerCase();
+  if (AUTO_NAME.test(name)) return new Set();
+  const hist = (cacheRead('/workouts?limit=300') || { data: [] }).data;
+  return new Set(hist.filter((w) => w.name.toLowerCase() === name).flatMap((w) => (w.exercises || '').toLowerCase().split(', ')));
+}
 function fillPicker(q) {
   const t = q.trim().toLowerCase();
   const inWorkout = new Set(workoutCards(S.wk).map((c) => c.exercise_id));
+  // Already added ones go last, then most recently used first.
   const list = [...localEx(), ...S.exercises].filter((e) => !t || e.name.toLowerCase().includes(t) || e.muscle_group.toLowerCase().includes(t))
-    .sort((a, b) => (b.last_used || '').localeCompare(a.last_used || '') || a.name.localeCompare(b.name));
+    .sort((a, b) => inWorkout.has(a.id) - inWorkout.has(b.id) || (b.last_used || '').localeCompare(a.last_used || '') || a.name.localeCompare(b.name));
   const exact = [...localEx(), ...S.exercises].some((e) => e.name.toLowerCase() === t);
-  $('#plist').innerHTML = (t && !exact ? `<div class="pick" data-a="choose" data-name="${esc(q.trim())}" style="color:var(--accent)">+ Create “${esc(q.trim())}”</div>` : '') +
-    list.map((e) => `<div class="pick ex" data-a="choose" data-id="${e.id}">
+  const item = (e) => `<div class="pick ex" data-a="choose" data-id="${e.id}">
       <div class="prow"><div class="pname">${esc(e.name)}${inWorkout.has(e.id) ? ' <span class="badge w">added</span>' : ''}</div><div class="muted small">${esc(e.muscle_group)}</div></div>
-      ${e.last ? `<div class="pmeta"><span class="pk">Last</span> ${niceDate(e.last.date)} · ${ago(e.last.date)}<br><span class="pk"></span> ${lastLevel(e.last.sets)}</div>` : '<div class="pmeta">Never logged</div>'}
-      ${e.pr ? `<div class="pmeta"><span class="pk">PR</span> <b>${recText(e.pr)}</b> · ${niceDate(e.pr.date)}</div>` : ''}</div>`).join('');
+      ${e.last ? `<div class="pmeta"><span class="pk">Last</span> ${niceDate(e.last.date)} ${agoTag(e.last.date)}<br><span class="pk"></span> ${lastLevel(e.last.sets)}</div>` : '<div class="pmeta">Never logged</div>'}
+      ${e.pr ? `<div class="pmeta"><span class="pk">PR</span> <b>${recText(e.pr)}</b> · ${niceDate(e.pr.date)}</div>` : ''}</div>`;
+  const groups = pickedGroups(), same = groups.length ? doneInSameNamed() : null;
+  const fits = (e) => groups.includes(e.muscle_group) || (e.muscle_group === 'Other' && same.has(e.name.toLowerCase()));
+  const first = groups.length ? list.filter(fits) : [], rest = groups.length ? list.filter((e) => !fits(e)) : list;
+  $('#plist').innerHTML = (t && !exact ? `<div class="pick" data-a="choose" data-name="${esc(q.trim())}" style="color:var(--accent)">+ Create “${esc(q.trim())}”</div>` : '') +
+    (first.length ? `<div class="psec">Suggested for ${esc(wkName())}</div>${first.map(item).join('')}` : '') +
+    (groups.length && rest.length ? '<div class="psec">Other muscle groups</div>' : '') + rest.map(item).join('');
 }
 
 // ---------- events ----------
