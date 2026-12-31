@@ -32,6 +32,11 @@ const setSchema = {
 const date = { type: 'string', description: 'YYYY-MM-DD. Defaults to today (UTC) - pass it explicitly when you know the user\'s local date.' };
 const exerciseRef = { type: 'string', description: 'Exercise name (case-insensitive) or numeric id. Unknown names are created automatically.' };
 const obj = (properties, required = []) => ({ type: 'object', properties, required });
+const supersets = (extra) => ({
+  type: 'array',
+  items: { type: 'array', items: exerciseRef, minItems: 2, maxItems: 2 },
+  description: `Exercises done back to back as a superset, as pairs of names or ids, e.g. [["Bench Press", "Barbell Row"]]. ${extra}`,
+});
 const time = (what) => ({ type: 'string', description: `Optional ISO-8601 time ${what}` });
 
 const tools = [
@@ -45,6 +50,7 @@ const tools = [
       started_at: time('the workout started; defaults to now'),
       finished_at: time('the workout finished'),
       exercises: { type: 'array', items: obj({ exercise: exerciseRef, added_at: time('this exercise was started'), sets: { type: 'array', items: setSchema } }, ['exercise', 'sets']) },
+      supersets: supersets('Optional.'),
     }),
     run: (db, a) => core.createWorkout(db, a),
   },
@@ -63,14 +69,14 @@ const tools = [
   {
     name: 'get_workout',
     description:
-      'Get one workout with every set, grouped by exercise, including PR flags and what was done the previous time. Each set has type "working", "warmup" or "support" (warm-up wins if a legacy set has both flags) plus is_warmup and support ("low", "high", "support" or null).',
+      'Get one workout with every set, grouped by exercise, including PR flags and what was done the previous time. Each set has type "working", "warmup" or "support" (warm-up wins if a legacy set has both flags) plus is_warmup and support ("low", "high", "support" or null). An exercise done as a superset has its partner\'s id in superset_with.',
     inputSchema: obj({ workout_id: { type: 'integer' } }, ['workout_id']),
     run: (db, a) => core.getWorkout(db, a.workout_id),
   },
   {
     name: 'update_workout',
-    description: 'Change a workout\'s name, date, notes, or start/finish times.',
-    inputSchema: obj({ workout_id: { type: 'integer' }, name: { type: 'string' }, date, notes: { type: 'string' }, started_at: time('the workout started'), finished_at: time('the workout finished') }, ['workout_id']),
+    description: 'Change a workout\'s name, date, notes, start/finish times or supersets.',
+    inputSchema: obj({ workout_id: { type: 'integer' }, name: { type: 'string' }, date, notes: { type: 'string' }, started_at: time('the workout started'), finished_at: time('the workout finished'), supersets: supersets('Replaces the whole list; pass [] to remove all supersets.') }, ['workout_id']),
     run: (db, a) => core.updateWorkout(db, a.workout_id, a),
   },
   {

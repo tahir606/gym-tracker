@@ -190,6 +190,9 @@ body.locked{overflow:hidden}
 .exname{display:block;width:fit-content;max-width:100%;background:none;border:0;color:inherit;padding:6px 0;margin:-6px 0;text-align:left;cursor:pointer}
 .exname:active{opacity:.55}
 .exhead{cursor:pointer;-webkit-user-select:none;user-select:none}
+.ss{border-left:3px solid var(--accent);border-radius:4px;padding-left:9px;margin-bottom:10px}
+.ss .card.ex:last-child{margin-bottom:0}
+.sslabel{font-size:13px;font-weight:700;color:var(--accent);padding:0 0 6px 2px}
 .exsum{display:none;margin-top:2px}
 .ex.collapsed .exsum{display:block}
 .chev{width:10px;height:10px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-135deg);margin:4px 6px 0;flex:0 0 auto;transition:transform .15s}
@@ -366,7 +369,7 @@ function opRequest(op) {
       const body = { sets: op.body.sets, exercise_added_at: op.body.exercise_added_at, ...(ex > 0 ? { exercise_id: ex } : { exercise: op.exName }) };
       return [`/workouts/${wid}/sets`, 'POST', body];
     }
-    case 'patchWorkout': return ['/workouts/' + wid, 'PATCH', op.body];
+    case 'patchWorkout': return ['/workouts/' + wid, 'PATCH', op.body.supersets ? { ...op.body, supersets: op.body.supersets.map((p) => p.map(rid)) } : op.body];
     case 'delWorkout': return ['/workouts/' + wid, 'DELETE'];
     case 'editSet': return ['/sets/' + op.setId, 'PATCH', op.body];
     case 'delSet': return ['/sets/' + op.setId, 'DELETE'];
@@ -438,6 +441,8 @@ function remapWorkout(temp, w) {
   if (store.get('gt_active') === temp) store.set('gt_active', w.id);
   const pend = store.get('gt_pending_' + temp);
   if (pend) { store.set('gt_pending_' + w.id, pend); store.set('gt_pending_' + temp, null); }
+  const held = store.get(heldKey(temp));
+  if (held) { store.set(heldKey(w.id), held); store.set(heldKey(temp), null); }
   const added = store.get(addedKey(temp));
   if (added) { store.set(addedKey(w.id), added); store.set(addedKey(temp), null); }
   mem.delete('/workouts/' + temp); store.set('gc:/workouts/' + temp, null);
@@ -461,6 +466,7 @@ function remapExercise(temp, real) {
   const local = localEx().find((e) => e.id === temp);
   if (local && local.edited) queue({ kind: 'editEx', exId: real, body: { name: local.name, muscle_group: local.muscle_group, equipment: local.equipment, notes: local.notes } });
   store.set('gt_localex', localEx().filter((e) => e.id !== temp));
+  releaseSupersets(temp, real);
   touchAll();
   refresh('/exercises').then((d) => { S.exercises = d; softRender(); }).catch(() => {});
 }
@@ -535,9 +541,10 @@ function menu(title, items) {
 }
 function workoutText(w) {
   const m = workoutMeta(w);
-  const cards = workoutCards(w).filter((c) => c.sets.length);
+  const line = (c) => `${c.name}: ${setList(c.sets, true).replace(/\u00a0/g, ' ')}`;
+  const groups = cardGroups(w, workoutCards(w).filter((c) => c.sets.length));
   return `${m.name} · ${new Date(m.date + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} (${S.unit})\n` +
-    cards.map((c) => `${c.name}: ${setList(c.sets, true).replace(/\u00a0/g, ' ')}`).join('\n') +
+    groups.map((g) => (g.length > 1 ? `Superset:\n${g.map((c) => '- ' + line(c)).join('\n')}` : line(g[0]))).join('\n') +
     (m.notes ? `\n\n${m.notes}` : '');
 }
 // Queue one or more sets for an exercise in the open workout.
@@ -546,8 +553,7 @@ function logSets(id, sets) {
   const t = nowIso();
   queue({ kind: 'sets', wid: S.view.id, exName: (exById(id) || {}).name,
     body: { exercise_id: id, exercise_added_at: store.get(addedKey(S.view.id), {})[id] || t, sets: sets.map((x) => ({ ...x, logged_at: t })) } });
-  S.restAt = Date.now(); store.set('gt_rest', S.restAt);
-  paintWorkout();
+  afterSet(id, sets.every((x) => x.warmup));
 }
 function hideModal() {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -1067,6 +1073,68 @@ function workoutCards(w) {
   for (const pid of pendingOf(w.id)) { const x = rid(pid); if (exById(x)) card(x); }
   return cards;
 }
+// ---------- supersets ----------
+// Pairs of exercise ids saved on the workout. A pair with an exercise the server does not know yet (created
+// offline, no set sent) waits on the phone and is sent as soon as that exercise has a real id.
+const heldKey = (wid) => 'gt_heldss_' + wid;
+function sentSupersets(wid) {
+  let list = (cacheRead('/workouts/' + wid) || { data: {} }).data.supersets || [];
+  for (const op of outbox) if (op.kind === 'patchWorkout' && op.body.supersets && rid(op.wid) === wid) list = op.body.supersets;
+  return list.map((p) => p.map(rid));
+}
+function saveSupersets(wid, pairs) {
+  wid = rid(wid);
+  pairs = pairs.map((p) => p.map(rid)).filter(([a, b]) => a !== b);
+  const known = pairs.filter((p) => p.every((x) => x > 0)), held = pairs.filter((p) => p.some((x) => x < 0));
+  store.set(heldKey(wid), held.length ? held : null);
+  if (JSON.stringify(known) !== JSON.stringify(sentSupersets(wid))) queue({ kind: 'patchWorkout', wid, body: { supersets: known } });
+}
+function releaseSupersets(temp, real) {
+  try {
+    for (const k of Object.keys(localStorage).filter((x) => x.startsWith(heldKey('')))) {
+      const held = store.get(k) || [], wid = +k.slice(heldKey('').length);
+      if (held.some((p) => p.includes(temp))) saveSupersets(wid, [...sentSupersets(wid), ...held.map((p) => p.map((x) => (x === temp ? real : x)))]);
+    }
+  } catch {}
+}
+// The supersets of a workout whose two exercises are both in it.
+function supersetsOf(w, cards = workoutCards(w)) {
+  const wid = rid(w.id), here = new Set(cards.map((c) => c.exercise_id)), out = [];
+  for (const p of [...sentSupersets(wid), ...(store.get(heldKey(wid)) || []).map((x) => x.map(rid))]) {
+    if (p[0] !== p[1] && p.every((x) => here.has(x) && !out.flat().includes(x))) out.push(p);
+  }
+  return out;
+}
+function partnerOf(w, id, cards) {
+  const p = supersetsOf(w, cards).find((x) => x.includes(id));
+  return p ? p.find((x) => x !== id) : null;
+}
+function pairUp(a, b) { saveSupersets(S.wk.id, [...supersetsOf(S.wk).filter((p) => !p.includes(a) && !p.includes(b)), [a, b]]); }
+function unpair(id) { if (partnerOf(S.wk, id) != null) saveSupersets(S.wk.id, supersetsOf(S.wk).filter((p) => !p.includes(id))); }
+// Cards in display order, as groups of one, or of two for a superset (shown where its first exercise is).
+function cardGroups(w, cards = workoutCards(w)) {
+  const done = new Set(), out = [];
+  for (const c of cards) {
+    if (done.has(c)) continue;
+    const p = partnerOf(w, c.exercise_id, cards), other = p != null && cards.find((x) => x.exercise_id === p);
+    const g = other ? [c, other] : [c];
+    g.forEach((x) => done.add(x));
+    out.push(g);
+  }
+  return out;
+}
+// After a set: start the rest timer. In a superset, rest starts once both exercises have had their set, and the
+// screen moves to the one that is up next.
+function afterSet(id, warmup) {
+  const cards = workoutCards(S.wk), p = partnerOf(S.wk, id, cards);
+  const n = (x) => cards.find((c) => c.exercise_id === x).sets.filter((s) => !s.is_warmup).length;
+  const next = p != null && !warmup && n(p) <= n(id);
+  S.restAt = next && n(p) < n(id) ? 0 : Date.now(); store.set('gt_rest', S.restAt);
+  if (next) delete S.fold[p];
+  paintWorkout();
+  const box = next && document.querySelector(`#card-${p} .logger`);
+  if (box) box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
 function workoutMeta(w) {
   const m = { name: w.name, notes: w.notes, date: w.date };
   for (const op of outbox) if (op.kind === 'patchWorkout' && rid(op.wid) === w.id) Object.assign(m, op.body);
@@ -1112,13 +1180,15 @@ function currentEx(w) {
 }
 function setCurrent(id) {
   if (!S.wk || currentEx(S.wk) === id) return;
+  const p = partnerOf(S.wk, id), swap = p != null && p === currentEx(S.wk);
   store.set(curKey(S.wk), id);
-  S.fold = {};
+  if (!swap) S.fold = {}; // going back and forth in a superset leaves the other cards as they are
 }
 function isCollapsed(w, c) {
   if (!c.sets.length) return false;
   if (S.fold[c.exercise_id] != null) return S.fold[c.exercise_id];
-  return c.exercise_id !== currentEx(w);
+  const cur = currentEx(w);
+  return c.exercise_id !== cur && (cur == null || partnerOf(w, c.exercise_id) !== cur); // a superset opens as a pair
 }
 function summaryOf(c) {
   if (!c.sets.length) return 'No sets yet';
@@ -1189,7 +1259,7 @@ async function vWorkout(id) {
       <button class="name trunc" id="wname" data-a="nameWorkout" aria-label="Workout name: ${esc(meta.name)}. Tap to change">${esc(meta.name)}</button><span id="rest"></span>
       <button class="btn ghost more" data-a="workoutScreenMenu" aria-label="Workout options">⋯</button></div>
     <div class="row" style="margin-bottom:12px"><input id="wdate" type="date" value="${meta.date}" style="width:auto;flex:0 0 auto" aria-label="Workout date"><div id="wtotals" class="grow right muted small">${totalsText(cards)}</div></div>
-    ${cards.map(card).join('') || '<div class="empty">Add your first exercise to start logging sets.</div>'}
+    ${cardGroups(w, cards).map((g) => (g.length > 1 ? `<div class="ss"><div class="sslabel">Superset</div>${g.map(card).join('')}</div>` : card(g[0]))).join('') || '<div class="empty">Add your first exercise to start logging sets.</div>'}
     <button class="btn block" data-a="pickExercise">+ Add exercise</button>
     <label for="wnotes">Notes</label><textarea id="wnotes" placeholder="How did it go?">${esc(meta.notes)}</textarea>
     ${inProgress(w) ? '<button class="btn primary block" style="margin-top:14px" data-a="finish">Finish workout</button>' : ''}
@@ -1365,6 +1435,7 @@ const A = {
     if (rid(store.get('gt_active')) === w.id) queue({ kind: 'patchWorkout', wid: w.id, body: { finished_at: nowIso() } });
     store.set('gt_active', null);
     store.set('gt_pending_' + w.id, null);
+    store.set(heldKey(w.id), null);
     store.set(addedKey(w.id), null);
     S.restAt = 0; store.set('gt_rest', null);
     touchAll();
@@ -1372,11 +1443,13 @@ const A = {
     toast(`Saved · ${totalsText(cards).split(' · ')[0]}${prs ? ` · ${prs} PR${prs > 1 ? 's' : ''} 🏆` : ''}${outbox.length && (syncFailing || navigator.onLine === false) ? ' · will sync when online' : ''}`);
   },
 
-  async pickExercise() {
+  async pickExercise(el) {
+    // Opened from "Superset with…": the exercise picked is paired with this one.
+    S.pairWith = el && el.dataset.pair ? +el.dataset.pair : null;
     S.exercises = await get('/exercises').catch(() => S.exercises);
     // Refresh in the background so "last" and PR reflect sets logged just now.
     refresh('/exercises').then((d) => { S.exercises = d; if (modalOpen() && $('#plist')) fillPicker($('#pq').value); }).catch(() => {});
-    modal('Add exercise', `<div class="stick"><input id="pq" type="search" placeholder="Search or type a new name" autocomplete="off" enterkeyhint="search"><div id="pgroups" class="chips gchips"></div></div><div id="plist"></div>`);
+    modal(S.pairWith ? `Superset with ${(exById(rid(S.pairWith)) || {}).name || 'exercise'}` : 'Add exercise', `<div class="stick"><input id="pq" type="search" placeholder="Search or type a new name" autocomplete="off" enterkeyhint="search"><div id="pgroups" class="chips gchips"></div></div><div id="plist"></div>`);
     fillGroups();
     fillPicker('');
     if (matchMedia('(pointer:fine)').matches) $('#pq').focus();
@@ -1397,14 +1470,18 @@ const A = {
       id = tempId();
       store.set('gt_localex', [...localEx(), { id, name: el.dataset.name, muscle_group: 'Other', equipment: 'Other', last: null, pr: null }]);
     }
+    const pair = S.pairWith && rid(S.pairWith);
+    if (pair === id) { toast('Pick a different exercise'); return; }
     addPending(S.view.id, id);
+    if (pair) pairUp(pair, id);
+    S.pairWith = null;
     setCurrent(id);
     await closeModal();
     await render({ soft: true });
     const card = $('#card-' + id);
     if (card) card.scrollIntoView({ block: 'center', behavior: 'smooth' });
   },
-  dropPending(el) { store.set('gt_pending_' + S.view.id, pendingOf(S.view.id).filter((x) => x !== +el.dataset.id)); render({ soft: true }); },
+  dropPending(el) { unpair(+el.dataset.id); store.set('gt_pending_' + S.view.id, pendingOf(S.view.id).filter((x) => x !== +el.dataset.id)); render({ soft: true }); },
   toggleUnit(el) {
     const id = +el.dataset.id;
     const c = workoutCards(S.wk).find((x) => x.exercise_id === id);
@@ -1435,9 +1512,8 @@ const A = {
       body: { exercise_id: id, exercise_added_at: store.get(addedKey(wid), {})[id] || t, sets: [{ weight, reps, ...flagsForKind(kind), notes: usesPlates(S.wk, c) ? 'plates' : '', logged_at: t }] } });
     S.kind[id] = 'working';
     if (sel) sel.value = 'working';
-    S.restAt = Date.now(); store.set('gt_rest', S.restAt);
     if (navigator.vibrate) navigator.vibrate(12);
-    paintWorkout();
+    afterSet(id, kind === 'warmup');
   },
   // A set that has not reached the server yet can only be removed.
   pendingSet(el) {
@@ -1559,6 +1635,23 @@ const A = {
     applyFolding([c]);
     if (!S.fold[id]) $('#card-' + id).scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   },
+  // Choose what to pair an exercise with: one already in the workout, or a new one.
+  supersetMenu(el) {
+    const id = +el.dataset.id, cards = workoutCards(S.wk), c = cards.find((x) => x.exercise_id === id);
+    if (!c) return;
+    menu(`Superset ${c.name} with`, [
+      ...cards.filter((x) => x !== c && partnerOf(S.wk, x.exercise_id, cards) == null).map((x) => [esc(x.name), 'makeSuperset', { id, other: x.exercise_id }]),
+      ['+ Add another exercise', 'pickExercise', { pair: id }],
+    ]);
+  },
+  async makeSuperset(el) {
+    pairUp(+el.dataset.id, +el.dataset.other);
+    await render({ soft: true });
+    const card = $('#card-' + el.dataset.id);
+    if (card) card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    toast('Superset added');
+  },
+  endSuperset(el) { unpair(+el.dataset.id); toast('Superset removed'); return render({ soft: true }); },
   exCardMenu(el) {
     const id = +el.dataset.id, c = workoutCards(S.wk).find((x) => x.exercise_id === id);
     if (!c) return;
@@ -1568,6 +1661,7 @@ const A = {
       prev && ['Copy all sets from last time', 'copyLast', { id }],
       [pl ? `Switch to ${S.unit}` : 'Switch to machine plates', 'toggleUnit', { id }],
       c.sets.length && [isCollapsed(S.wk, c) ? 'Expand' : 'Collapse', 'toggleCard', { id }],
+      partnerOf(S.wk, id) == null ? ['Superset with…', 'supersetMenu', { id }] : ['Remove superset', 'endSuperset', { id }],
       ['Edit exercise', 'editExerciseId', { id }],
       id > 0 && ['History & progress', 'openExercise', { id }],
       ['Remove from workout', 'removeExercise', { id }, { danger: true }],
@@ -1618,6 +1712,8 @@ const A = {
   async repeatWorkout(el) {
     const src = S.wk && S.wk.id === rid(+el.dataset.id) ? S.wk : await get('/workouts/' + rid(+el.dataset.id));
     const id = A.startWorkout(workoutMeta(src).name, workoutCards(src).map((c) => c.exercise_id));
+    const pairs = supersetsOf(src);
+    if (pairs.length) saveSupersets(id, pairs);
     const view = { type: 'workout', id };
     await (S.view && S.view.type === 'workout' ? setRoute(S.tab, view, false) : go(view));
     toast('New workout with the same exercises');
@@ -1629,7 +1725,7 @@ const A = {
     // A workout that never reached the server only needs forgetting, unless it is being sent right now.
     if (id > 0 || outbox.some((op) => op.wid === id)) queue({ kind: 'delWorkout', wid: id });
     if (rid(store.get('gt_active')) === id) store.set('gt_active', null);
-    store.set('gt_pending_' + id, null); store.set(addedKey(id), null);
+    store.set('gt_pending_' + id, null); store.set(addedKey(id), null); store.set(heldKey(id), null);
     store.set('gt_localw', store.get('gt_localw', []).filter((x) => x !== id));
     mem.delete('/workouts/' + id); store.set('gc:/workouts/' + id, null);
     touchAll();
@@ -1649,6 +1745,7 @@ const A = {
   removeExercise(el) {
     const id = +el.dataset.id, c = workoutCards(S.wk).find((x) => x.exercise_id === id);
     if (c.sets.length && !confirm(`Remove ${c.name} and its ${c.sets.length} set${c.sets.length === 1 ? '' : 's'}?`)) return;
+    unpair(id);
     for (const s of c.sets) {
       if (s.saving) { if (s.id !== sendingId) outbox = outbox.filter((o) => o.id !== s.id); }
       else outbox.push({ id: opId(), kind: 'delSet', wid: S.wk.id, setId: s.id });

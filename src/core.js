@@ -167,10 +167,13 @@ export async function updateExercise(db, id, data) {
 }
 
 export async function deleteExercise(db, id) {
+  const { results: paired } = await db.prepare('SELECT id, supersets FROM workouts WHERE supersets IS NOT NULL').all();
+  const changed = paired.filter((w) => readSupersets(w.supersets).flat().includes(id));
   await db.batch([
     db.prepare('DELETE FROM sets WHERE exercise_id=?').bind(id),
     db.prepare('DELETE FROM workout_exercises WHERE exercise_id=?').bind(id),
     db.prepare('DELETE FROM exercises WHERE id=?').bind(id),
+    ...changed.map((w) => db.prepare('UPDATE workouts SET supersets=? WHERE id=?').bind(writeSupersets(readSupersets(w.supersets).filter((p) => !p.includes(id))), w.id)),
   ]);
   return { deleted: true };
 }
@@ -186,6 +189,31 @@ async function resolveExercise(db, ref) {
   const name = str(ref);
   const ex = await db.prepare('SELECT * FROM exercises WHERE name=? COLLATE NOCASE').bind(name).first();
   return ex || createExercise(db, { name });
+}
+
+// ---------- supersets ----------
+const readSupersets = (v) => (v ? JSON.parse(v) : []);
+const writeSupersets = (pairs) => (pairs.length ? JSON.stringify(pairs) : null);
+// Checks a list of exercise pairs (ids or existing names) and returns it as ids.
+async function cleanSupersets(db, list) {
+  if (list === null) return [];
+  if (!Array.isArray(list)) throw new AppError('supersets must be a list of exercise pairs');
+  const used = new Set();
+  const out = [];
+  for (const pair of list) {
+    if (!Array.isArray(pair) || pair.length !== 2) throw new AppError('Each superset must be a pair of two exercises');
+    const ids = [];
+    for (const ref of pair) {
+      const byId = typeof ref === 'number' || /^\d+$/.test(str(ref));
+      const ex = await db.prepare(`SELECT id FROM exercises WHERE ${byId ? 'id=?' : 'name=? COLLATE NOCASE'}`).bind(byId ? +ref : str(ref)).first();
+      if (!ex) throw new AppError(`Exercise "${ref}" not found`, 404);
+      if (used.has(ex.id)) throw new AppError('An exercise can only be in one superset per workout');
+      used.add(ex.id);
+      ids.push(ex.id);
+    }
+    out.push(ids);
+  }
+  return out;
 }
 
 export async function getExercise(db, ref, { limit = 50 } = {}) {
@@ -275,7 +303,7 @@ export async function listWorkouts(db, { limit = 30, offset = 0, from, to } = {}
 }
 
 export async function getWorkout(db, id, extraExerciseIds = []) {
-  const w = await db.prepare('SELECT id, date, name, notes, started_at, finished_at FROM workouts WHERE id=?').bind(id).first();
+  const w = await db.prepare('SELECT id, date, name, notes, started_at, finished_at, supersets FROM workouts WHERE id=?').bind(id).first();
   if (!w) throw new AppError('Workout not found', 404);
   const { results: sets } = await db
     .prepare(
@@ -312,10 +340,12 @@ export async function getWorkout(db, id, extraExerciseIds = []) {
     });
   }
   const exercises = [];
+  const supersets = readSupersets(w.supersets);
+  const partner = (e) => (supersets.find((p) => p.includes(e)) || []).find((x) => x !== e) ?? null;
   let volume = 0;
   for (const s of sets) {
     let ex = exercises.find((x) => x.exercise_id === s.exercise_id);
-    if (!ex) exercises.push((ex = { exercise_id: s.exercise_id, name: s.name, muscle_group: s.muscle_group, added_at: s.added_at || null, sets: [] }));
+    if (!ex) exercises.push((ex = { exercise_id: s.exercise_id, name: s.name, muscle_group: s.muscle_group, added_at: s.added_at || null, superset_with: partner(s.exercise_id), sets: [] }));
     let is_pr = false;
     if (!s.is_warmup) {
       volume += s.weight * s.reps;
@@ -328,7 +358,7 @@ export async function getWorkout(db, id, extraExerciseIds = []) {
     }
     ex.sets.push({ id: s.id, weight: s.weight, reps: s.reps, rpe: s.rpe, is_warmup: s.is_warmup, support: s.support, type: setTypeOf(s), notes: s.notes, logged_at: s.logged_at, e1rm: e1rm(s), is_pr });
   }
-  return { ...w, set_count: sets.length, volume: round(volume), exercises, previous };
+  return { ...w, set_count: sets.length, volume: round(volume), supersets, exercises, previous };
 }
 
 // addedAt: when the exercise was added to the workout; kept from the first time it is sent.
@@ -351,9 +381,10 @@ export async function createWorkout(db, data = {}) {
     blocks.push({ ex: await resolveExercise(db, b.exercise_id ?? b.exercise ?? b.name), sets: b.sets || [], added_at: b.added_at });
     blocks.at(-1).sets.forEach(cleanSet); // validate before writing anything
   }
+  const supersets = await cleanSupersets(db, data.supersets ?? null);
   const r = await db
-    .prepare('INSERT INTO workouts (date, name, notes, started_at, finished_at) VALUES (?,?,?,?,?)')
-    .bind(date, str(data.name) || 'Workout', str(data.notes), ts(data.started_at) || nowIso(), ts(data.finished_at))
+    .prepare('INSERT INTO workouts (date, name, notes, started_at, finished_at, supersets) VALUES (?,?,?,?,?,?)')
+    .bind(date, str(data.name) || 'Workout', str(data.notes), ts(data.started_at) || nowIso(), ts(data.finished_at), writeSupersets(supersets))
     .run();
   const id = r.meta.last_row_id;
   for (const b of blocks) await insertSets(db, id, b.ex.id, b.sets, b.added_at);
@@ -365,13 +396,14 @@ export async function updateWorkout(db, id, data) {
   if (!w) throw new AppError('Workout not found', 404);
   if (data.date !== undefined && !isDate(data.date)) throw new AppError('date must be YYYY-MM-DD');
   await db
-    .prepare('UPDATE workouts SET date=?, name=?, notes=?, started_at=?, finished_at=? WHERE id=?')
+    .prepare('UPDATE workouts SET date=?, name=?, notes=?, started_at=?, finished_at=?, supersets=? WHERE id=?')
     .bind(
       data.date ?? w.date,
       data.name !== undefined ? str(data.name) || 'Workout' : w.name,
       data.notes !== undefined ? str(data.notes) : w.notes,
       data.started_at !== undefined ? ts(data.started_at) : w.started_at,
       data.finished_at !== undefined ? ts(data.finished_at) : w.finished_at,
+      data.supersets !== undefined ? writeSupersets(await cleanSupersets(db, data.supersets)) : w.supersets,
       id
     )
     .run();

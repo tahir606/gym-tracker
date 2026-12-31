@@ -10,6 +10,7 @@ Data lives in a D1 (SQLite) database. No build step, no framework, no runtime de
 
 - **Workout logging** - exercises, sets, weight, reps, RPE, set type (working set, warm-up or support) and notes, with last session's numbers shown as you log and a rest timer.
 - **Exercise suggestions** - the exercise picker puts the muscle groups that fit the workout's name first (Upper, Lower, Push, Pull, Chest & Triceps and so on). Tap the group chips to change them; your choice is remembered for that name on that device.
+- **Supersets** - pair two exercises in a workout from an exercise's menu. They sit together, logging a set moves you to the other one, and the rest timer starts after both. Saved with the workout and available over the API and MCP.
 - **Days since** - recent workouts, saved workout names and each exercise's last session show how many days ago they were.
 - **Personal records** - flagged the moment you beat a previous best; estimated 1RM, heaviest weight, most reps and best set volume per exercise.
 - **Exercise library** - 39 common exercises preloaded; add your own. Each has a progress chart and full history.
@@ -75,7 +76,7 @@ All routes require `Authorization: Bearer <access key>` and speak JSON.
 | Route | Methods | Purpose |
 |---|---|---|
 | `/api/workouts` | GET, POST | List workouts; create one (optionally with exercises and sets) |
-| `/api/workouts/:id` | GET, PATCH, DELETE | One workout with sets, PR flags and previous performance |
+| `/api/workouts/:id` | GET, PATCH, DELETE | One workout with sets, PR flags, supersets (pairs of exercise ids) and previous performance |
 | `/api/workouts/:id/sets` | POST | Add sets for an exercise |
 | `/api/sets/:id` | PATCH, DELETE | Edit or remove a set |
 | `/api/exercises` | GET, POST | Exercise library |
